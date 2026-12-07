@@ -57,6 +57,7 @@
   a.btn { text-decoration:none; display:inline-block; }
   .btn.sms { background:var(--green); }
   .btn.danger { background:var(--red); }
+  .chips.tiles .mixchip { flex:1 1 100%; max-width:none; }
   .notice { display:flex; justify-content:space-between; align-items:center; gap:10px; background:#f0fdf4; border-color:#bbf7d0; }
   .btn:disabled { opacity:.6; }
   .total { font-size:22px; font-weight:700; margin-top:14px; }
@@ -736,7 +737,24 @@ window.addEventListener('error', function (e) {
   /* ---------- Pricing an order on the phone (same rules as Code.gs) ---------- */
   const SIZE = 'Self Service size', STEP = 'Self Service step';
   const serviceId = p => p.category ? p.category + ' - ' + p.item : p.item;
-  function priceService(prices, sid, steps, selfItems) {
+  function priceService(prices, sid, steps, selfItems, fullItems) {
+  // Full Service mix, e.g. 1 Giant + 1 Titan in one order, each at its fixed price
+  if (sid === 'MIX') {
+    const parts = [], cats = [];
+    let rate = 0;
+    (fullItems || []).forEach(x => {
+      const n = Math.min(99, Math.max(0, Math.floor(Number(x.qty) || 0)));
+      const sv = prices.find(p => p.type === 'Service' && serviceId(p) === x.item);
+      if (sv && n > 0) {
+        rate += sv.rate * n;
+        parts.push(String(sv.item).split(' (')[0] + ' x' + n);
+        if (cats.indexOf(sv.category) < 0) cats.push(sv.category);
+      }
+    });
+    if (!parts.length) throw new Error('Tap Giant or Titan to add loads to the mix');
+    return { label: (cats.length === 1 && cats[0] ? cats[0] : 'Mixed') + ': ' + parts.join(' + '), unit: 'order', rate: r2(rate) };
+  }
+
     if (sid === 'SELF') {
       const parts = []; let rate = 0;
       (selfItems || []).forEach(x => {
@@ -755,9 +773,9 @@ window.addEventListener('error', function (e) {
     return { label: serviceId(s) + ': ' + picked.map(p => p.item).join(' + '), unit: 'load', rate: r2(picked.reduce((t, p) => t + p.rate, 0)) };
   }
   function computeOrder(prices, o) {
-    const qty = o.service === 'SELF' ? 1 : Number(o.qty) || 0;
+    const qty = o.service === 'SELF' || o.service === 'MIX' ? 1 : Number(o.qty) || 0;
     if (qty <= 0) throw new Error('Quantity must be more than 0');
-    const svc = priceService(prices, o.service, o.steps, o.selfItems);
+    const svc = priceService(prices, o.service, o.steps, o.selfItems, o.fullItems);
     let addonTotal = 0; const addonNames = [], addons = [];
     (o.addons || []).forEach(x => {
       const name = typeof x === 'string' ? x : x.name;
@@ -778,7 +796,7 @@ window.addEventListener('error', function (e) {
     if (reward > 0) { discountAmt = r2(discountAmt + reward); discountName = [discountName, 'Loyalty reward (₱' + reward + ')'].filter(Boolean).join(' + '); }
     return { qty: qty, svc: svc, addonNames: addonNames, addonTotal: addonTotal, reward: reward, discountName: discountName,
       discountAmt: discountAmt, total: r2(subtotal - discountAmt),
-      data: { service: o.service, qty: qty, selfItems: o.selfItems || [], steps: o.steps || [], addons: addons, discount: o.discount || '', rewardAmt: reward } };
+      data: { service: o.service, qty: qty, selfItems: o.selfItems || [], fullItems: o.fullItems || [], steps: o.steps || [], addons: addons, discount: o.discount || '', rewardAmt: reward } };
   }
 
   function nextTicket(prefix) {
@@ -1456,8 +1474,9 @@ function fillPriceControls() {
   // The first option is blank: no service is picked until staff tap one
   sel.innerHTML = '<option value="">Choose a service</option>' +
     services.map(p => `<option value="${esc(sid(p))}">${esc(sid(p))}</option>`).join('') +
+    (mixable().length > 1 ? `<option value="${MIX}">Mix</option>` : '') +
     (sizes().length ? `<option value="${SELF}">Self Service</option>` : '');
-  sel.value = services.some(p => sid(p) === keep) || (keep === SELF && sizes().length) ? keep : '';
+  sel.value = services.some(p => sid(p) === keep) || (keep === SELF && sizes().length) || (keep === MIX && mixable().length > 1) ? keep : '';
   renderServiceTiles();
   $('catList').innerHTML = [...new Set(DATA.prices.filter(p => p.type === 'Service').map(p => p.category).filter(Boolean))]
     .map(c => `<option value="${esc(c)}">`).join('');
@@ -1474,6 +1493,10 @@ function fillPriceControls() {
 const SIZE = 'Self Service size', STEP = 'Self Service step';
 const sid = p => p.category ? p.category + ' - ' + p.item : p.item; // name a service is sold under
 const SELF = 'SELF'; // the order is Self Service (items picked below, any size)
+const MIX = 'MIX';   // Full Service with mixed sizes, e.g. 1 Giant + 1 Titan
+const mixable = () => DATA.prices.filter(p => p.type === 'Service' && p.unit === 'load'); // fixed-price loads
+let mixQty = {};     // e.g. {"Full Service - Giant (max 8kg)": 1, "Full Service - Titan (max 13kg)": 1}
+const mixTotal = () => mixable().reduce((t, p) => t + p.rate * (mixQty[sid(p)] || 0), 0);
 const sellable = () => DATA.prices.filter(p => p.type === 'Service');
 const sizes = () => DATA.prices.filter(p => p.type === SIZE);
 const stepsOf = size => DATA.prices.filter(p => p.type === STEP && p.category === size);
@@ -1492,7 +1515,10 @@ function renderServiceTiles() {
     return (showHeads ? `<div class="cat">${esc(c || 'Other services')}</div>` : '') +
       `<div class="chips tiles">${list.map(p =>
         `<button type="button" class="chip" data-v="${esc(sid(p))}"><b>${esc(p.item)}</b>
-          <span>${p.unit === 'load' ? peso(p.rate) + ' fixed price' : peso(p.rate) + esc(per(p.unit))}</span></button>`).join('')}</div>`;
+          <span>${p.unit === 'load' ? peso(p.rate) + ' fixed price' : peso(p.rate) + esc(per(p.unit))}</span></button>`).join('')}</div>` +
+      (mixable().length > 1 && list.some(p => p.unit === 'load') && c === (mixable()[0].category || '') ?
+        `<div class="chips tiles"><button type="button" class="chip mixchip" data-v="${MIX}"><b>🔀 Mix ${esc(mixable().map(p => p.item.split(' (')[0]).join(' + '))}</b>
+          <span>Different sizes in one order</span></button></div><div id="mixBox" hidden></div>` : '');
   }).join('') || '<span class="muted">No services yet. Add one in Settings, Prices.</span>';
   refreshServiceTiles();
 }
@@ -1525,14 +1551,41 @@ const selfTotal = () => sizes().reduce((t, z) => t + stepsOf(z.item).reduce((a, 
 function refreshServiceTiles() {
   document.querySelectorAll('#serviceTiles .chip[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === $('serviceSel').value));
   renderSelf();
+  renderMix();
+}
+// Full Service mix: tap a size to add a load, tap − to remove one
+function renderMix() {
+  const box = $('mixBox');
+  if (!box) return;
+  box.hidden = $('serviceSel').value !== MIX;
+  if (box.hidden) return;
+  const list = mixable();
+  const picked = list.filter(p => mixQty[sid(p)]).map(p => esc(p.item.split(' (')[0]) + ' ×' + mixQty[sid(p)]);
+  box.innerHTML = '<div class="muted" style="margin:8px 0">Tap a size to add a load. Tap − to remove one.</div><div class="agrid">' + list.map(p => {
+    const n = mixQty[sid(p)] || 0;
+    return `<div class="scell"><button type="button" class="stile atile${n ? ' on' : ''}" data-mx="${esc(sid(p))}" data-mq="1">
+        <b>${esc(p.item)}</b><span>${peso(p.rate).replace('.00', '')}${n ? ' · ×' + n : ''}</span></button>` +
+      (n ? `<button type="button" class="sminus" data-mx="${esc(sid(p))}" data-mq="-1" aria-label="Remove one">−</button>` : '') + '</div>';
+  }).join('') + '</div>' +
+    (picked.length ? `<div class="spicked">Selected: ${picked.join(' + ')} · <b>${peso(mixTotal())}</b></div>` : '');
 }
 chipRefreshers.push(refreshServiceTiles);
 $('serviceTiles').onclick = e => {
+  const m = e.target.closest('button[data-mq]');
+  if (m) { // Full Service mix − / +
+    const k = m.dataset.mx;
+    mixQty[k] = Math.min(99, Math.max(0, (mixQty[k] || 0) + Number(m.dataset.mq)));
+    if (!mixQty[k]) delete mixQty[k];
+    refreshServiceTiles();
+    onServiceChange();
+    return;
+  }
   const q = e.target.closest('button[data-sq]');
   if (q) { // Self Service − / +
     const k = selfKey(q.dataset.sz, q.dataset.st);
     selfQty[k] = Math.min(99, Math.max(0, (selfQty[k] || 0) + Number(q.dataset.sq)));
     if (!selfQty[k]) delete selfQty[k];
+    mixQty = {};
     $('serviceSel').value = SELF; // using Self Service makes it this order's service
     refreshServiceTiles();
     onServiceChange();
@@ -1541,6 +1594,7 @@ $('serviceTiles').onclick = e => {
   const b = e.target.closest('.chip[data-v]');
   if (!b) return;
   if (b.dataset.v !== SELF) selfQty = {}; // switching to Full Service clears Self Service counts
+  if (b.dataset.v !== MIX) mixQty = {};
   $('serviceSel').value = b.dataset.v;
   refreshServiceTiles();
   onServiceChange();
@@ -1549,7 +1603,7 @@ $('serviceTiles').onclick = e => {
 let lastUnit = null;
 function onServiceChange() {
   const s = currentService(), f = $('orderForm'), unit = s ? s.unit : null;
-  if (s && s.type === SELF) f.qty.value = 1;
+  if (s && (s.type === SELF || s.type === MIX)) f.qty.value = 1;
   if (unit && unit !== 'kg' && (!f.qty.value || lastUnit === 'kg')) f.qty.value = 1;
   if (unit === 'kg' && lastUnit && lastUnit !== 'kg') f.qty.value = '';
   lastUnit = unit;
@@ -1655,11 +1709,12 @@ $('priceForm').onsubmit = async e => {
 function currentService() {
   const v = $('serviceSel').value;
   if (v === SELF) return { type: SELF, item: 'Self Service', category: 'Self Service', unit: 'order', rate: 0 };
+  if (v === MIX) return { type: MIX, item: 'Mix', category: 'Full Service', unit: 'order', rate: 0 };
   return sellable().find(p => sid(p) === v);
 }
 function updateQtyLabel() {
   const s = currentService();
-  $('qtyWrap').hidden = !s || s.type === SELF; // hidden until a service is picked; Self Service items have their own counts
+  $('qtyWrap').hidden = !s || s.type === SELF || s.type === MIX; // hidden until a service is picked; Self Service and mixes have their own counts
   const u = s ? s.unit : 'kg';
   $('qtyLabel').textContent = u === 'kg' ? 'Weight (kg) *' : u === 'load' ? 'Number of loads *' : 'Quantity (pieces) *';
   $('orderForm').qty.step = u === 'kg' ? '0.1' : '1';
@@ -1667,7 +1722,7 @@ function updateQtyLabel() {
 function calcTotal() {
   const f = $('orderForm'), s = currentService(), qty = Number(f.qty.value) || 0;
   if (!s) return 0;
-  let t = s.type === SELF ? selfTotal() : s.rate * qty;
+  let t = s.type === SELF ? selfTotal() : s.type === MIX ? mixTotal() : s.rate * qty;
   DATA.prices.filter(p => p.type === 'Add-on').forEach(a => { t += a.rate * (addonQty[a.item] || 0); });
   const subtotal = Math.round(t * 100) / 100;
   const d = currentDiscount();
@@ -1738,6 +1793,7 @@ function resetOrderForm() {
   f.reset();
   paidInFull = false;
   selfQty = {};
+  mixQty = {};
   addonQty = {};
   renderAddons();
   selDiscount = '';
@@ -1777,12 +1833,14 @@ $('orderForm').onsubmit = async e => {
   try {
     const cs = currentService();
     if (!cs) { toast('Tap a service first (Full Service or Self Service)', 4000); return; }
-    if (cs.type !== SELF && !(Number(f.qty.value) > 0)) { toast('Enter the number of loads', 4000); return; }
+    if (cs.type !== SELF && cs.type !== MIX && !(Number(f.qty.value) > 0)) { toast('Enter the number of loads', 4000); return; }
+    if (cs.type === MIX && !Object.keys(mixQty).length) { toast('Tap Giant or Titan to add loads to the mix', 4000); return; }
     if (cs && cs.type === SELF && !Object.keys(selfQty).length) { toast('Tap + on Wash, Dry or Fold for Self Service', 4000); return; }
     const payload = {
       customer: f.customer.value, phone: f.phone.value, address: f.address.value,
       service: f.service.value, discount: selDiscount, qty: f.qty.value, branch: orderBranch,
       selfItems: Object.keys(selfQty).map(k => ({ size: k.split('|')[0], step: k.split('|')[1], qty: selfQty[k] })),
+      fullItems: Object.keys(mixQty).map(k => ({ item: k, qty: mixQty[k] })),
       addons: Object.keys(addonQty).map(k => ({ name: k, qty: addonQty[k] })),
       promised: f.promised.value, paid: f.paid.value, method: f.method.value, notes: f.notes.value,
       bags: f.bags.value, pieces: f.pieces.value, useReward: useReward && !EDIT
@@ -2082,6 +2140,8 @@ function startEdit(ticket) {
   $('serviceSel').value = ok ? d.service : '';
   selfQty = {};
   (d.selfItems || []).forEach(x => { selfQty[selfKey(x.size, x.step)] = x.qty; });
+  mixQty = {};
+  (d.fullItems || []).forEach(x => { mixQty[x.item] = x.qty; });
   addonQty = {};
   (d.addons || []).forEach(x => { addonQty[x.name] = x.qty; });
   selDiscount = d.discount || '';
