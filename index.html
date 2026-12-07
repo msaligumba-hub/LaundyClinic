@@ -879,7 +879,7 @@ window.addEventListener('error', function (e) {
   async function handle(fn, args) {
     if (fn === 'login') {
       let res;
-      try { res = await post('login', args); }
+      try { res = await post('login', [args[0], device ? device.key : '']); }
       catch (e) { if (e instanceof NetError) return offlineLogin(String(args[0])); throw e; }
       rememberLogin(String(args[0]), res).catch(() => {});
       if (!device) {

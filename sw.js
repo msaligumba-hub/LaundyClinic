@@ -1,7 +1,7 @@
 /* The Laundry Clinic — offline helper.
    Keeps a copy of the app on the phone so it opens without internet.
    With internet, the newest version of the app is used. */
-const VERSION = '741e53cff9';
+const VERSION = 'a579fa8416';
 const CACHE = 'laundry-clinic-' + VERSION;
 const FILES = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png', 'icon-maskable.png', 'apple-touch-icon.png'];
 
